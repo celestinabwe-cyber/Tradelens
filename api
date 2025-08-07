@@ -1,0 +1,69 @@
+const express = require("express");
+const multer = require("multer");
+const cors = require("cors");
+const admin = require("firebase-admin");
+const { Configuration, OpenAIApi } = require("openai");
+const fs = require("fs");
+const path = require("path");
+
+const app = express();
+app.use(cors());
+
+// Firebase setup
+const serviceAccount = require("./firebase.json"); // your service account key
+admin.initializeApp({
+  credential: admin.credential.cert(serviceAccount),
+  storageBucket: "your-bucket-name.appspot.com", // REPLACE
+});
+const bucket = admin.storage().bucket();
+
+// Multer for handling uploads
+const upload = multer({ dest: "uploads/" });
+
+// OpenAI setup
+const openai = new OpenAIApi(
+  new Configuration({
+    apiKey: process.env.OPENAI_API_KEY,
+  })
+);
+
+app.post("/api/analyze", upload.single("file"), async (req, res) => {
+  try {
+    const localPath = req.file.path;
+
+    // Upload to Firebase
+    const uploadTo = `docs/${Date.now()}-${req.file.originalname}`;
+    await bucket.upload(localPath, {
+      destination: uploadTo,
+    });
+
+    // Read the file content (optional: convert PDF to text using pdf-parse)
+    const fileContent = fs.readFileSync(localPath, "utf8");
+
+    // Prompt GPT
+    const prompt = `
+      Analyze the following document. Assign the correct HS code, flag any export/import issues, and generate a clean, compliant trade document summary.
+
+      Document:
+      ${fileContent}
+    `;
+
+    const response = await openai.createChatCompletion({
+      model: "gpt-4",
+      messages: [{ role: "user", content: prompt }],
+    });
+
+    fs.unlinkSync(localPath); // clean up
+
+    res.json({
+      success: true,
+      analysis: response.data.choices[0].message.content,
+      firebaseUrl: uploadTo,
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ success: false, error: "Analysis failed." });
+  }
+});
+
+module.exports = app;
